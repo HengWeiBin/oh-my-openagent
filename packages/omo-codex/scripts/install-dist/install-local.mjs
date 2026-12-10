@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// omo-codex-install:9e4a9c84cbe3e7d38a8a4d757643e2ded872bf85aa8689dd0c3cf6312b6769d8:ce7ce794d8e0104d296ec27581023726c9c3fd81d39e22a1f6e779f57cd43ba9
+// omo-codex-install:e6b06d750c81ddfa9aebd2fcf661329e4ff690bf571dc1f94dbe09025f2b3f9b:6adc39a3536fe2bff2ba0ff75c05ae60021ea50ed8ed7b6acc16326406a7698a
 var __esm = (fn, res, err) => () => {
   if (fn)
     try {
@@ -6705,6 +6705,7 @@ var init_memory = __esm(() => {
       max_bytes: 2 * 1024 * 1024 * 1024
     }),
     compile_warn_tokens: number2().int().positive().default(30000),
+    integrate_after_history_replace: boolean2().default(true),
     agents: record(string2(), OmoMemoryAgentOverridesSchema).default({})
   }).strict();
   OmoMemorySettingsLayerSchema = object({
@@ -6726,6 +6727,7 @@ var init_memory = __esm(() => {
     projection: OmoMemoryProjectionLayerSchema.optional(),
     runtime: OmoMemoryRuntimeLayerSchema.optional(),
     compile_warn_tokens: number2().int().positive().optional(),
+    integrate_after_history_replace: boolean2().optional(),
     agents: record(string2(), OmoMemoryAgentOverridesSchema).optional()
   }).strict();
 });
