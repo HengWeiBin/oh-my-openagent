@@ -1,6 +1,43 @@
 import { test, expect } from "@playwright/test"
 
 test.describe("Docs Page", () => {
+  for (const route of ["/es/docs", "/es/docs/workflows", "/es/docs/install"]) {
+    test(`identifies English prose without changing the shell language at ${route}`, async ({
+      page,
+    }) => {
+      await page.goto(route)
+      await expect(page.locator("html")).toHaveAttribute("lang", "es")
+      await expect(page.getByRole("note")).toContainText(/inglés/i)
+      const articles = page.locator("article.docs-content")
+      await expect(articles.first()).toBeVisible()
+      expect(
+        await articles.evaluateAll((nodes) => nodes.every((node) => node.matches(":lang(en)"))),
+      ).toBe(true)
+      await expect(page.getByRole("searchbox")).toHaveCount(1)
+      expect(await page.getByRole("searchbox").evaluate((node) => node.matches(":lang(es)"))).toBe(
+        true,
+      )
+      if (route === "/es/docs") {
+        await expect(page.locator("section:has(> article.docs-content)").first()).toHaveCSS(
+          "padding-top",
+          "0px",
+        )
+      }
+    })
+  }
+
+  test("omits the English fallback notice on /docs", async ({ page }) => {
+    await page.goto("/docs")
+
+    await expect(page.locator("article.docs-content:lang(en)").first()).toBeVisible()
+    await expect(page.locator("article.docs-content:not(:lang(en))")).toHaveCount(0)
+    await expect(page.getByRole("note", { includeHidden: true })).toHaveCount(0)
+    await expect(page.locator("section:has(> article.docs-content)").first()).toHaveCSS(
+      "padding-top",
+      "0px",
+    )
+  })
+
   test("renders sidebar and config reference", async ({ page }) => {
     // given
     await page.goto("/docs")
@@ -78,6 +115,30 @@ test.describe("Docs Page", () => {
     await expect(page.locator("#installation")).toBeInViewport()
   })
 
+  test("an in-page link to a heading inside a section scrolls to that heading", async ({
+    page,
+  }) => {
+    // given
+    await page.goto("/docs")
+    const profileLink = page.locator('a[href="#pick-a-profile"]').first()
+
+    // when
+    await profileLink.click()
+
+    // then
+    await expect(page).toHaveURL(/\/docs#pick-a-profile$/)
+    await expect(page.getByRole("heading", { name: "Pick a profile" })).toBeInViewport()
+  })
+
+  test("Mermaid diagrams render as inline SVG, not as code", async ({ page }) => {
+    // given / when
+    await page.goto("/docs#orchestration")
+
+    // then
+    await expect(page.locator("code.language-mermaid")).toHaveCount(0)
+    await expect(page.locator("#orchestration figure.docs-diagram svg").first()).toBeVisible()
+  })
+
   test("legacy Korean installation URL redirects to the docs section", async ({ page }) => {
     // given / when
     await page.goto("/ko/installation.md")
@@ -119,6 +180,24 @@ test.describe("Docs Page", () => {
     // then
     await expect(page).toHaveURL(/\/docs\/install#fix-your-path$/)
     await expect(page.locator("#fix-your-path")).toBeInViewport()
+  })
+
+  test("each guide page OmO Desktop links to renders its title and sidebar", async ({ page }) => {
+    for (const [route, title, section] of [
+      ["/docs/workflows", "Workflows", "Start a workflow"],
+      ["/docs/agents", "Agents", "The Agents panel in OmO Desktop"],
+      ["/docs/keywords", "Keywords", "The keywords"],
+      ["/docs/telemetry", "Telemetry", "Turn it off"],
+      ["/docs/desktop-updates", "Desktop updates", "Release notes"],
+    ] as const) {
+      // given / when
+      await page.goto(route)
+
+      // then
+      await expect(page).toHaveTitle(new RegExp(title))
+      await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible()
+      await expect(page.getByRole("button", { name: section, exact: true })).toBeVisible()
+    }
   })
 
   test("the old get.omo.dev docs link lands on the install page", async ({ page }) => {

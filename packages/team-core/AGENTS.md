@@ -4,7 +4,7 @@
 
 ## OVERVIEW
 
-Harness-neutral domain primitives for team-mode: registry, mailbox, tasklist, state store, worktree, and tmux layout. Consumed by the OpenCode adapter at omo-opencode team-mode (V1-line, removed in the opencode v2 port) (gated on `team_mode.enabled`). Package: `@oh-my-opencode/team-core`.
+Harness-neutral domain primitives for team-mode: registry, mailbox, tasklist, state store, worktree, and tmux layout. Consumed by the OpenCode adapter at [omo-opencode team-mode](../omo-opencode/src/features/team-mode/AGENTS.md) (gated on `team_mode.enabled`). Package: `@oh-my-opencode/team-core`.
 
 ## DOMAIN PRIMITIVES
 
@@ -44,7 +44,7 @@ A member mailbox inbox is `<stateDir>/teams/runtime/<teamRunId>/inboxes/<memberN
 ## QA
 
 ```sh
-bun run typecheck        # tsgo --noEmit -p tsconfig.json
+bun run typecheck        # bun check --no-script --all -p tsconfig.json
 bun test src/*.test.ts src/**/*.test.ts
 ```
 

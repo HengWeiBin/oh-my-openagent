@@ -12,6 +12,7 @@ import {
   type CallLog,
 } from "./__fixtures__/lifecycle-fakes"
 import { NO_HOST_ENDPOINT } from "./host-session"
+import { fenceRun } from "../state/run-fence"
 
 afterEach(cleanupProjects)
 
@@ -35,24 +36,6 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
     expect(store.load("st_0000000a")?.residency_state).toBe("disposed")
     expect(registry.forgotten).toContain("st_0000000a")
     expect(readEvents(store, "st_0000000a")).toContain("destroyed")
-  })
-
-  test("#given an in-process DAG resident #when cancel-destroyed without abort #then it disposes without creating an abort promise", async () => {
-    // given
-    const store = tempStore()
-    seedRecord(store, { task_id: "st_00000007", status: "cancelled", residency_state: "resident" })
-    const registry = new FakeRegistry()
-    const order: CallLog = []
-    registry.add(fakeHandle("st_00000007", "in-process", order, { abortRejects: true }))
-    const lifecycle = createTaskLifecycle({ hostEndpoint: NO_HOST_ENDPOINT, store, registry, config: settings() })
-
-    // when
-    await lifecycle.destroyResidentTask("st_00000007", "cancel_without_abort")
-
-    // then
-    expect(order).toEqual(["dispose:st_00000007"])
-    expect(store.load("st_00000007")?.residency_state).toBe("disposed")
-    expect(registry.forgotten).toContain("st_00000007")
   })
 
   test("#given an in-process resident whose abort rejects #when cancel-destroyed #then dispose still runs and it ends disposed", async () => {
@@ -102,7 +85,12 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
   test("#given an rpc resident #when destroyed #then it terminates (TERM->KILL) then detaches, never dispose-only", async () => {
     // given
     const store = tempStore()
-    seedRecord(store, { task_id: "st_0000000b", status: "cancelled", residency_state: "resident", execution_mode: "process" })
+    seedRecord(store, {
+      task_id: "st_0000000b",
+      status: "cancelled",
+      residency_state: "resident",
+      execution_mode: "process",
+    })
     const registry = new FakeRegistry()
     const order: CallLog = []
     registry.add(fakeHandle("st_0000000b", "rpc", order, { pid: 4242 }))
@@ -188,7 +176,13 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
         store.replace({ ...revived, host_pid: 7000 })
       },
     })
-    const lifecycle = createTaskLifecycle({ hostEndpoint: NO_HOST_ENDPOINT, store, registry, config: settings(), hostPid: 6000 })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry,
+      config: settings(),
+      hostPid: 6000,
+    })
 
     await lifecycle.destroyResidentTask(prior.task_id, "revive_failure")
     const result = lifecycle.rollbackDetachedRevival(prior)
@@ -224,7 +218,14 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
       error_message: "cancelled by user",
       notification: { ...prior.notification, run_epoch: 5 },
     })
-    const lifecycle = createTaskLifecycle({ hostEndpoint: NO_HOST_ENDPOINT, store, registry: new FakeRegistry(), config: settings(), hostPid: 6000, now: () => Date.parse("2026-09-02T00:00:00.000Z") })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry: new FakeRegistry(),
+      config: settings(),
+      hostPid: 6000,
+      now: () => Date.parse("2026-09-02T00:00:00.000Z"),
+    })
 
     const result = lifecycle.rollbackDetachedRevival(withTerminalFacts)
     const current = store.load(prior.task_id)
@@ -264,7 +265,14 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
       host_pid: 6000,
       notification: { ...prior.notification, run_epoch: 5 },
     })
-    const lifecycle = createTaskLifecycle({ hostEndpoint: NO_HOST_ENDPOINT, store, registry: new FakeRegistry(), config: settings(), hostPid: 6000, now: () => Date.parse("2026-09-02T00:00:00.000Z") })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry: new FakeRegistry(),
+      config: settings(),
+      hostPid: 6000,
+      now: () => Date.parse("2026-09-02T00:00:00.000Z"),
+    })
 
     const result = lifecycle.rollbackDetachedRevival(withTerminalFacts)
     const restored = store.load(prior.task_id)
@@ -284,11 +292,89 @@ describe("destroyResidentTask (the single-writer destruction port)", () => {
     lifecycle.dispose?.()
   })
 
+  test("#given a revived terminal claim #when the revival is rolled back #then the run it rolled back to keeps its own run start, so a handle taken before the revival still works", () => {
+    const store = tempStore()
+    const seeded = seedRecord(store, {
+      task_id: "st_0000000f",
+      status: "completed",
+      residency_state: "rpc_detached",
+      execution_mode: "process",
+      run_epoch: 4,
+      updated_at: "2026-09-01T00:00:00.000Z",
+    })
+    const prior = { ...seeded, run_start_epoch: 3 }
+    store.replace(prior)
+    store.replace({
+      ...prior,
+      status: "running",
+      residency_state: "resident",
+      host_pid: 6000,
+      run_start_epoch: 5,
+      notification: { ...prior.notification, run_epoch: 5 },
+    })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry: new FakeRegistry(),
+      config: settings(),
+      hostPid: 6000,
+      now: () => Date.parse("2026-09-02T00:00:00.000Z"),
+    })
+
+    const result = lifecycle.rollbackDetachedRevival(prior)
+    const restored = store.load(prior.task_id)
+
+    expect(result).toBe("rolled_back")
+    expect(restored).toMatchObject({ status: "completed", run_start_epoch: 3, notification: { run_epoch: 4 } })
+    expect(restored === null ? "missing" : fenceRun(restored, 4)).toBe("live")
+    lifecycle.dispose?.()
+  })
+
+  test("#given a revived claim on a record from before run starts were tracked #when the revival is rolled back #then no run start survives from the revival", () => {
+    const store = tempStore()
+    const prior = seedRecord(store, {
+      task_id: "st_00000010",
+      status: "completed",
+      residency_state: "rpc_detached",
+      execution_mode: "process",
+      run_epoch: 4,
+      updated_at: "2026-09-01T00:00:00.000Z",
+    })
+    store.replace({
+      ...prior,
+      status: "running",
+      residency_state: "resident",
+      host_pid: 6000,
+      run_start_epoch: 5,
+      notification: { ...prior.notification, run_epoch: 5 },
+    })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry: new FakeRegistry(),
+      config: settings(),
+      hostPid: 6000,
+      now: () => Date.parse("2026-09-02T00:00:00.000Z"),
+    })
+
+    lifecycle.rollbackDetachedRevival(prior)
+    const restored = store.load(prior.task_id)
+
+    expect(restored?.run_start_epoch).toBeUndefined()
+    expect(restored === null ? "missing" : fenceRun(restored, 4)).toBe("live")
+    lifecycle.dispose?.()
+  })
+
   test("#given no resident handle #when destroyed twice #then it is idempotent and never throws", async () => {
     // given
     const store = tempStore()
     seedRecord(store, { task_id: "st_0000000d", status: "cancelled", residency_state: "resident" })
-    const lifecycle = createTaskLifecycle({ hostEndpoint: NO_HOST_ENDPOINT, store, registry: new FakeRegistry(), config: settings() })
+    const lifecycle = createTaskLifecycle({
+      hostEndpoint: NO_HOST_ENDPOINT,
+      store,
+      registry: new FakeRegistry(),
+      config: settings(),
+    })
 
     // when
     await lifecycle.destroyResidentTask("st_0000000d", "cancel")

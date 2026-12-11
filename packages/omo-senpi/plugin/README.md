@@ -4,16 +4,24 @@
 
 ## Shipped skills
 
-The plugin ships 19 skills by default:
+The plugin ships 28 skills by default:
 
 - `ast-grep` — structural code search and rewrites
+- `browser` — drive a real browser from the js eval kernel: signed-in sites, forms, screenshots, web QA
 - `coding-agent-sessions` — find, read, and reconstruct coding-agent session transcripts
+- `data-scientist` — analyze CSV/parquet/JSON data with DuckDB and Polars
 - `debugging` — hypothesis-driven runtime debugging across languages
+- `eval-integrity` — check whether an eval, benchmark, or metric claim is trustworthy
 - `frontend` — UI/UX/visual design, styling, layout, and frontend implementation
-- `git-master` — advanced Git operations, history surgery, and workflow automation
+- `git` — local git from eval cells: commits, worktrees, base sync, push, history search (`git-master` still resolves as an alias)
+- `github` — GitHub work through a typed SDK, CLI and MCP: pull requests, CI waits, issues, Actions, releases, repositories
+- `give-me-tips` — explain any senpi tip, including the Tip: lines in the TUI
 - `hyperplan` — adversarial 5-member cross-critique planning
 - `init-deep` — deep project initialization and scaffold setup
 - `lsp-setup` — Language Server configuration and troubleshooting
+- `mass-ulw` — dependency-ordered child work through the native workflow tool, plus saved graphs re-run by name
+- `omo-relay` — work on the account's other machines and threads, one at a time or all at once
+- `onboarding` — guide a first-time omo user through setup and the core workflow
 - `programming` — type-strict, modern-stack programming guidance
 - `refactor` — safe refactoring and code quality improvement
 - `remove-ai-slops` — clean AI-generated code smells
@@ -25,6 +33,7 @@ The plugin ships 19 skills by default:
 - `ulw-plan` — adversarial planning workflow
 - `ulw-research` — ultra-wide research orchestration
 - `visual-qa` — visual QA for web and terminal UIs
+- `visualize` — build a self-contained HTML chart, table, or diagram to show inline
 
 ## Install
 
@@ -65,4 +74,4 @@ Disable individual OMO Senpi components through the adapter's per-component disa
 
 The Senpi LSP tools are always registered so the harness can show the same six tools in every project: `lsp_diagnostics`, `lsp_goto_definition`, `lsp_find_references`, `lsp_symbols`, `lsp_prepare_rename`, and `lsp_rename`. Runtime execution is handled by the packaged OMO LSP daemon, not by a vendored Senpi client.
 
-Project-local `.pi/lsp-client.json` command or env entries are ignored for safety. Move custom LSP command definitions to your user `.pi/lsp-client.json`; project configs may keep safe fields such as extensions, language IDs, and priorities. `lsp_rename` still runs sequentially, and post-edit diagnostics keep using the daemon after edits without stopping it.
+Project-local `lsp-client.json` command or env entries (in `.omo/` or `.pi/`) are ignored for safety. Move custom LSP command definitions to your user `~/.omo/lsp-client.json` (`~/.pi/lsp-client.json` is still read as a fallback); project configs may keep safe fields such as extensions, language IDs, and priorities. `lsp_rename` still runs sequentially, and post-edit diagnostics keep using the daemon after edits without stopping it.

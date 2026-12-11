@@ -2,11 +2,12 @@ import type { Plugin } from "@opencode/plugin/tui"
 
 import {
   applyNativeEditionNudgeAction,
-  NATIVE_NUDGE_DIALOG_TITLE,
   NATIVE_NUDGE_OPTIONS,
   type NativeEditionNudgeAction,
 } from "../../features/native-edition-nudge/tui"
-import { createNudgeStateStore, nativeEditionStateDir } from "../../hooks/native-edition-nudge/state"
+import { createNudgeStateStore, nativeEditionStateDir } from "../../hooks/native-edition-nudge"
+
+const NATIVE_NUDGE_DIALOG_TITLE = "OmO Native"
 
 /**
  * [OMC] v2 TUI native-edition nudge (task 15).

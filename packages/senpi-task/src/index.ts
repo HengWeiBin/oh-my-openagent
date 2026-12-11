@@ -1,4 +1,10 @@
 // allow: SIZE_OK - package-root public API barrel contains re-exports only and intentionally preserves one stable root import surface.
+export {
+  CHILD_PERMISSION_EVENT,
+  TASK_CHILD_EXTENSION_EVENT,
+  parseChildExtensionEvent,
+} from "./runners/child-extension-events"
+export type { ChildExtensionEvent, ChildExtensionListener } from "./runners/child-extension-events"
 export { createWorkpoolTool, createWorkpoolWorkerTool, buildWorkpoolExecute } from "./tools/workpool"
 export { WorkpoolParams, WorkpoolYieldParams } from "./tools/workpool-schema"
 export { WorkpoolCommandSchema, WorkpoolCreateSchema } from "./workpool/schema"
@@ -11,6 +17,7 @@ export {
   KERNEL_TOOL_ERROR_CODES,
   KernelToolError,
   createKernelToolWrappers,
+  type KernelToolWrapper,
   isReservedKernelToolName,
   kernelToolKey,
   normalizeKernelToolName,
@@ -23,7 +30,15 @@ export {
   type KernelToolInvokeScope,
   type KernelToolsCapability,
 } from "./kernel-tools"
-export type { PoolId, ItemId, WorkpoolRecord, WorkpoolCaller, WorkpoolCreate, WorkpoolEvent, WorkpoolErrorCode } from "./workpool/types"
+export type {
+  PoolId,
+  ItemId,
+  WorkpoolRecord,
+  WorkpoolCaller,
+  WorkpoolCreate,
+  WorkpoolEvent,
+  WorkpoolErrorCode,
+} from "./workpool/types"
 export {
   BACKGROUND_MODES,
   COST_REPORT_STATUSES,
@@ -34,6 +49,8 @@ export {
   TASK_STATUSES,
   TOKEN_COVERAGE_STATUSES,
   createTaskRecord,
+  currentRunStartEpoch,
+  LEGACY_RUN_START_EPOCH,
   markRecordLostForReconciliation,
   messageability,
   transitionTaskRecord,
@@ -52,13 +69,16 @@ export type {
   Messageability,
   PendingSteeringEntry,
   ResidencyState,
+  EffectiveModelRecord,
   ResolvedModelRecord,
   ResolvedModelSource,
   SpawnSpecV1,
   TaskNotification,
+  CancelRequest,
   TaskRecord,
   TaskRecordInput,
   TaskRunStats,
+  LiveRunStats,
   TaskSpawnSpec,
   TaskStatus,
   TaskTransition,
@@ -66,13 +86,21 @@ export type {
   TaskTransitionResult,
   TokenCoverageStatus,
 } from "./state"
-export { TaskRecordCollisionError, createTaskRecordStore, projectStateKey, resolveProjectStateDirectory, resolveStateDir } from "./store"
+export {
+  TaskRecordCollisionError,
+  createTaskRecordStore,
+  projectStateKey,
+  resolveProjectStateDirectory,
+  resolveStateDir,
+} from "./store"
 export type {
   ListTaskRecordsResult,
   PersistedTaskEvent,
   StateDirConfig,
+  ResidentTaskRecordStore,
   TaskRecordDiagnostic,
   TaskRecordStore,
+  TaskRecordStoreResidentFigures,
 } from "./store"
 export {
   buildLiveStatsTokens,
@@ -82,10 +110,17 @@ export {
   formatStatusTarget,
   formatTargetIdentity,
   formatTargetWithModel,
+  formatTaskModel,
   taskIdentityLabel,
   toolCountSuffix,
 } from "./status-line"
-export type { LiveStatsTokens, StatusLineInput, StatusLineStats, StatusTargetInput, TaskIdentityInput } from "./status-line"
+export type {
+  LiveStatsTokens,
+  StatusLineInput,
+  StatusLineStats,
+  StatusTargetInput,
+  TaskIdentityInput,
+} from "./status-line"
 export { TASK_SUMMARY_MAX_LENGTH, clampTaskSummary } from "./task-summary"
 export {
   assistantLastLine,
@@ -96,6 +131,14 @@ export {
 } from "./progress"
 export { createMinimalSenpiResourceLoader } from "./senpi/minimal-resource-loader"
 export type { MinimalSenpiResourceLoaderOptions } from "./senpi/minimal-resource-loader"
+export { readSettingsDefaultRoute, resolveExplicitTaskPin, splitModelDecorators } from "./senpi/explicit-pin"
+export type {
+  ExplicitPinFailure,
+  ExplicitPinResolution,
+  ExplicitPinRuntime,
+  ResolvedExplicitPin,
+  SettingsDefaultRoute,
+} from "./senpi/explicit-pin"
 export {
   MEMBER_IDENTITY_ENV,
   SenpiTeamSpecError,
@@ -130,10 +173,14 @@ export {
   resolveAvailableCategoryNames,
   resolveCategory,
 } from "./category"
+export { withoutExcludedFallbacks, withoutExcludedSelectors } from "./manager/exclude-fallbacks"
+export { withoutExcludedModels } from "./model-exclusion"
+export { resolveTaskAgents } from "./agents/task-agents"
 export type {
   BuiltinCategoryDefinition,
   CategoryModelSelection,
   CategoryResolutionResult,
+  ModelSelectionSource,
   ResolvedChildSpec,
   SenpiModelPort,
   SenpiModelRegistryPort,
@@ -161,6 +208,7 @@ export type {
   CreateChildSession,
   DepthPolicy,
   InProcessRunnerOptions,
+  QueuedInputDisposition,
   RunnerFailure,
   RunnerOutcome,
   SharedToolFilterOptions,
@@ -192,6 +240,7 @@ export {
   readSessionAncestry,
   readSessionContext,
   readSessionRole,
+  readSessionTraceparent,
   HOST_WARMUP_CONTEXT,
   HOST_WARMUP_TASK_ID,
   isHostWarmupSession,
@@ -204,6 +253,16 @@ export {
   RpcProtocolClient,
   createLiveHostChildren,
   buildAutoUiResponse,
+  CANCELLED_CHILD_DIALOG,
+  createForegroundDialogOrigins,
+  sharedForegroundDialogOrigins,
+  type ChildDialogForwarder,
+  type ForegroundDialogOrigins,
+  type ForwardableDialog,
+  type ForwardedAnswer,
+  type ForwardedChild,
+  type ParentPermissionMode,
+  type RunInOrigin,
   buildChildArgs,
   buildRpcSpawn,
   OMO_SENPI_TASK_RPC_CHILD,
@@ -220,6 +279,7 @@ export {
   terminateRpcChild,
 } from "./runners"
 export { resolveInheritedExtensionList, selectPackageExtensionPaths } from "./runners/rpc/parent-extensions"
+export { createHostGenerationView } from "./runners/rpc-host/generation-view"
 export type { InheritedExtensions } from "./runners/rpc/parent-extensions"
 export type {
   ChildEventListener,
@@ -265,6 +325,7 @@ export type {
 } from "./runners"
 export {
   HOST_TURN_RESUMED_EVENT,
+  TASK_AWAITING_INPUT_EVENT,
   NameRegistry,
   TaskConcurrency,
   adaptInProcessHandle,
@@ -313,6 +374,8 @@ export type {
   TaskConcurrencyConfig,
   TaskManager,
   TaskManagerOptions,
+  OwnerResumeFence,
+  OwnerResumeVerdict,
   TrustedRespawnLaunch,
   TrustedRespawnLaunchResolver,
 } from "./manager"
@@ -358,11 +421,14 @@ export type { NoticeLine, NoticeSpec, NoticeTheme, NoticeTone } from "./notice-b
 // helpers above can read the pi-tui namespace synchronously without statically binding the
 // omo-task.js/omo-member.js blobs to the pi-tui barrel.
 export { loadPiTui } from "./lazy/pi-tui"
+export { recoveryPresentation } from "./state/recovery-presentation"
 export {
   buildCompletionDetails,
   buildCompletionMessage,
   completionMessageLines,
   createCompletionNotifier,
+  ASTRA_DAG_RUN_VERIFICATION_DIRECTIVE,
+  ASTRA_DAG_VERIFICATION_DIRECTIVE,
   DAG_VERIFICATION_DIRECTIVE,
   routeCompletion,
   shouldNotifyStatus,
@@ -420,12 +486,15 @@ export type {
   SuspendSummary,
   TaskLifecycle,
 } from "./lifecycle"
+export { deferralOutlookFor } from "./lifecycle/deferred-revival-reasons"
+export type { DeferralOutlook } from "./lifecycle/deferred-revival-reasons"
 export { DEFAULT_SEND_DELIVERY, createSteeringEngine } from "./steering"
 export type {
   CancelOutcome,
   DestructionCause,
   DestructionPort,
   InterruptOutcome,
+  RedispatchOutcome,
   SendDelivery,
   SendInput,
   SendOutcome,
@@ -450,7 +519,8 @@ export {
   linesComponent,
   listTaskAgents,
   listTaskCategories,
-  normalizeRendererText, recordSummary,
+  normalizeRendererText,
+  recordSummary,
   rendererVisibleWidth,
   statusThemeColor,
   taskCallLines,
@@ -510,6 +580,8 @@ export type {
   TaskCancelDeps,
   TaskCancelInput,
   TaskSendDeps,
+  LateSendDelivery,
+  LateSendOutcome,
   TaskSendInput,
   TaskSendTeamRouting,
   WaitBounds,
@@ -517,6 +589,7 @@ export type {
 export {
   TRANSCRIPT_MAX_CHARS,
   TaskOutputParams,
+  awaitingInputDetails,
   buildTaskSnapshot,
   childSessionDir,
   createTaskOutputTool,
@@ -640,3 +713,5 @@ export type {
 } from "./team"
 
 export * from "./tools/team"
+export { createEvalHandleHost, type EvalHandleHostDeps } from "./eval-handles"
+export { isPriorityAliasOf, type PriorityPairingRegistry } from "./runners/pinned-model-equivalence"

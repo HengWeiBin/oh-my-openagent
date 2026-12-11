@@ -46,6 +46,22 @@ function setup(): TestContext {
 }
 
 describe("omo-senpi lsp post-edit diagnostics", () => {
+  it("reports a freshness timeout without asking the model to fix the edited file (#9271)", async () => {
+    const message = "The server has not published diagnostics for this edit."
+    const { pi, ctx } = setup()
+    createLspComponent({
+      callDaemonTool: async () => ({
+        content: [{ type: "text", text: message }],
+        details: { errorKind: "freshness_timeout" },
+      }),
+    }).register(pi, ctx)
+
+    const result = await pi.dispatch("tool_result", mutationEvent("src/file.ts"), sessionContext("s"))
+    const feedback = JSON.stringify(result)
+    expect(feedback).toContain(message)
+    expect(feedback).not.toContain("please fix")
+  })
+
   it("#given a session pi cwd #when the real LSP component handles a mutation #then default post-edit diagnostics use that cwd", async () => {
     const sessionCwd = "/session/project"
     const calls: Array<{ name: string; cwd?: string }> = []
@@ -62,6 +78,35 @@ describe("omo-senpi lsp post-edit diagnostics", () => {
     await test.pi.dispatch("tool_result", mutationEvent("src/file.ts"), sessionContext("session-1"))
 
     expect(calls).toEqual([{ name: "lsp_diagnostics", cwd: sessionCwd }])
+  })
+
+  it("#given the daemon has no server for an extensionless file #when a write tool result arrives #then it stays as silent as any other unconfigured extension", async () => {
+    // given
+    const test = setup()
+    createLspComponent({
+      callDaemonTool: async (_name, args) => {
+        const extension = String((args as { filePath: string }).filePath).endsWith(".xyz") ? ".xyz" : ""
+        return {
+          content: [{ type: "text", text: `No LSP server configured for extension: ${extension}` }],
+          details: { availability: { kind: "not_configured", extension } },
+        }
+      },
+    }).register(test.pi, test.ctx)
+
+    // when
+    const unconfigured = await test.pi.dispatch(
+      "tool_result",
+      mutationEvent("scripts/probe.xyz"),
+      sessionContext("session-1"),
+    )
+    const extensionless = await test.pi.dispatch(
+      "tool_result",
+      mutationEvent("scripts/probe"),
+      sessionContext("session-1"),
+    )
+
+    // then
+    expect(extensionless).toEqual(unconfigured)
   })
 
   it("#given post-edit diagnostics with errors #when a write tool result arrives #then model-visible diagnostics are injected", async () => {

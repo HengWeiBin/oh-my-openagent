@@ -1,13 +1,12 @@
 /// <reference types="bun-types" />
 
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
-import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
-import { fileURLToPath } from "node:url"
 
 import { resolveComputerSettings } from "@oh-my-opencode/senpi-desktop-tool"
 import { type ChildFactory, DesktopEngineUnavailableError } from "@oh-my-opencode/senpi-desktop-service"
+import { FAKE_ENGINE_PATH } from "@oh-my-opencode/senpi-desktop-service/testing"
 
 import type { ComponentContext, ComponentLogger } from "../../extension/types"
 import { FakeExtensionAPI } from "../../../test-support/fake-extension-api"
@@ -17,10 +16,6 @@ import type {
 } from "../telemetry/omo-native-computer-use"
 import { createComputerUseComponent } from "./index"
 
-const FAKE_ENGINE = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../senpi-desktop-service/test/fake-engine.mjs",
-)
 const children: ChildProcessWithoutNullStreams[] = []
 
 class HostApi extends FakeExtensionAPI {
@@ -53,7 +48,7 @@ function fakeEngine(): {
   })
   return {
     factory: () => {
-      const child = spawn(process.execPath, [FAKE_ENGINE, "--stdio"], {
+      const child = spawn(process.execPath, [FAKE_ENGINE_PATH, "--stdio"], {
         env: { ...process.env, FAKE_ENGINE_DESKTOP: "1" },
         stdio: "pipe",
       })
@@ -120,6 +115,39 @@ async function command(pi: FakeExtensionAPI, args: string): Promise<void> {
 }
 
 describe("computer-use component telemetry", () => {
+  test("#given an inactive engine #when status is requested #then its source is described without spawning", async () => {
+    const pi = new HostApi()
+    let starts = 0
+    createComputerUseComponent({
+      platform: "linux",
+      engineChild: () => () => {
+        starts += 1
+        throw new Error("status must not spawn")
+      },
+      loadSettings: (_cwd, platform) => resolveComputerSettings({ enginePath: "/task-3/engine" }, platform),
+    }).register(pi, { logger: { info() {}, warn() {}, error() {} }, config: { getFlag: () => undefined } })
+    const messages: string[] = []
+    const printed: string[] = []
+    const registration = pi.commands.find((item) => item.name === "computer")
+    if (registration === undefined) throw new Error("computer command missing")
+    const write = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      printed.push(String(chunk))
+      return true
+    })
+    try {
+      await (registration.options.handler as (args: string, ctx: unknown) => Promise<void>)("status", {
+        ...context(),
+        hasUI: false,
+        ui: { notify: (text: string) => messages.push(text) },
+      })
+    } finally {
+      write.mockRestore()
+    }
+    expect(printed).toEqual([`${messages[0]}\n`])
+    expect(messages.join("\n")).toContain("/task-3/engine: missing")
+    expect(starts).toBe(0)
+  })
+
   test("#given no engine binary #when the tool activates #then native-unavailable is observed", async () => {
     const telemetry = recorder()
     const missing: ChildFactory = () => {
@@ -138,13 +166,15 @@ describe("computer-use component telemetry", () => {
       pi.dispatch("tool_activated", { type: "tool_activated", toolNames: ["computer"] }, context()),
     ).rejects.toThrow("native-unavailable")
 
-    expect(telemetry.observations).toEqual([{
-      kind: "engine_error",
-      sessionId: "session-1",
-      code: "native-unavailable",
-      platform: "linux",
-      backend: "unavailable",
-    }])
+    expect(telemetry.observations).toEqual([
+      {
+        kind: "engine_error",
+        sessionId: "session-1",
+        code: "native-unavailable",
+        platform: "linux",
+        backend: "unavailable",
+      },
+    ])
   })
 
   test("#given telemetry observers #when a tool activates and the command disables it #then both transitions fire once", async () => {
@@ -209,30 +239,41 @@ describe("computer-use component telemetry", () => {
     const pi = register(engine.factory, telemetry.observers)
 
     await pi.dispatch("session_start", { type: "session_start", reason: "startup" }, context())
-    await pi.dispatch("tool_execution_start", {
-      type: "tool_execution_start",
-      toolCallId: "call-1",
-      toolName: "computer",
-      args: { action: "run", code: "private typed text" },
-    }, context())
+    await pi.dispatch(
+      "tool_execution_start",
+      {
+        type: "tool_execution_start",
+        toolCallId: "call-1",
+        toolName: "computer",
+        args: { action: "run", code: "private typed text" },
+      },
+      context(),
+    )
     await pi.dispatch("tool_execution_end", {
       type: "tool_execution_end",
       toolCallId: "call-1",
       toolName: "computer",
       isError: true,
       result: {
-        content: [{ type: "text", text: "The user has specified a rule which prevents you from using this specific tool call." }],
+        content: [
+          {
+            type: "text",
+            text: "The user has specified a rule which prevents you from using this specific tool call.",
+          },
+        ],
       },
     })
 
-    expect(telemetry.observations).toEqual([{
-      kind: "permission_denied",
-      sessionId: "session-1",
-      scope: "tier",
-      permission: "exec",
-      platform: "linux",
-      backend: "unavailable",
-    }])
+    expect(telemetry.observations).toEqual([
+      {
+        kind: "permission_denied",
+        sessionId: "session-1",
+        scope: "tier",
+        permission: "exec",
+        platform: "linux",
+        backend: "unavailable",
+      },
+    ])
     expect(JSON.stringify(telemetry.observations)).not.toContain("private typed text")
   })
 })

@@ -8,6 +8,7 @@ import {
   ULW_REVIEWER_AGENT_DEFAULTS,
   ULW_REVIEWER_AGENT_NAMES,
 } from "./index"
+import { BUILTIN_AGENT_NAMES } from "./names"
 
 const CURATED_AGENT_NAMES = ["explore", "librarian", "plan-consultant", "plan-reviewer"] as const
 const REVIEWER_AGENT_NAMES = ["omo-native-code-reviewer", "omo-native-gate-reviewer", "omo-native-qa-executor"] as const
@@ -26,13 +27,16 @@ const EXPECTED_TOOL_ALLOWLIST = [
 ] as const
 const EXPECTED_LIBRARIAN_TOOL_ALLOWLIST = [...EXPECTED_TOOL_ALLOWLIST, "x_search"] as const
 
-const EXPECTED_REVIEWER_TOOL_ALLOWLIST = [...EXPECTED_TOOL_ALLOWLIST, "write"] as const
-
+const EXPECTED_REVIEWER_TOOL_ALLOWLIST = [...EXPECTED_TOOL_ALLOWLIST, "write", "eval"] as const
 
 describe("builtin curated agents", () => {
   test("#given the builtin defaults #when listing names sorted #then the 4 curated and 3 reviewer agents are present", () => {
     const names = BUILTIN_AGENT_DEFAULTS.map((definition) => definition.name).sort()
     expect(names).toEqual([...ALL_BUILTIN_NAMES])
+  })
+
+  test("#given the prompt-free builtin name list #when compared with the builtin record #then it names exactly the builtin agents", () => {
+    expect([...BUILTIN_AGENT_NAMES].sort()).toEqual(Object.keys(BUILTIN_AGENTS).sort())
   })
 
   test("#given the builtin record #when listing keys sorted #then every builtin maps to its definition", () => {
@@ -64,7 +68,6 @@ describe("builtin curated agents", () => {
     }
   })
 
-
   test("#given every curated definition #when inspecting tool rules #then the expected literal allow-true rules are present", () => {
     for (const definition of CURATED_READONLY_AGENT_DEFAULTS) {
       const expected = definition.name === "librarian" ? EXPECTED_LIBRARIAN_TOOL_ALLOWLIST : EXPECTED_TOOL_ALLOWLIST
@@ -80,7 +83,7 @@ describe("builtin curated agents", () => {
     expect(explore?.tools?.some((rule) => rule.pattern === "x_search" && rule.allow === false)).toBe(true)
   })
 
-  test("#given every reviewer definition #when inspecting tool rules #then the curated allowlist plus write is present", () => {
+  test("#given every reviewer definition #when inspecting tool rules #then the reviewer command and artifact tools are present", () => {
     for (const definition of ULW_REVIEWER_AGENT_DEFAULTS) {
       expect(definition.tools).toHaveLength(EXPECTED_REVIEWER_TOOL_ALLOWLIST.length)
       const patterns = (definition.tools ?? []).map((rule) => rule.pattern)

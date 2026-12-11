@@ -1,12 +1,20 @@
 import { NATIVE_EDITION_GUIDE_URL } from "../../cli/native-edition-hint"
-import { formatNativeInstallEntryCommand, NATIVE_SETUP_COMMAND, resolveNativeInstallPlan } from "../../cli/install-native"
-import { createNudgeStateStore, nativeEditionStateDir, type NudgeStateStore } from "../../hooks/native-edition-nudge/state"
-import type { NudgeState } from "../../hooks/native-edition-nudge/types"
+import {
+  formatNativeInstallEntryCommand,
+  NATIVE_SETUP_COMMAND,
+  resolveNativeInstallPlan,
+} from "../../cli/install-native"
+import {
+  createNudgeStateStore,
+  nativeEditionStateDir,
+  type NudgeState,
+  type NudgeStateStore,
+} from "../../hooks/native-edition-nudge"
 import { NUDGE_SNOOZE_MS, NUDGE_STATE_VERSION } from "../../hooks/native-edition-nudge/types"
 
 export type NativeEditionNudgeAction = "install" | "guide" | "later" | "never"
 
-export const NATIVE_NUDGE_DIALOG_TITLE = "OmO Native"
+const NATIVE_NUDGE_DIALOG_TITLE = "OmO Native"
 
 export const NATIVE_NUDGE_OPTIONS: readonly { readonly value: NativeEditionNudgeAction; readonly title: string }[] = [
   { value: "install", title: "Install OmO Native" },
@@ -84,7 +92,10 @@ type TuiApi = {
   }
 }
 
-export function registerNativeEditionNudgeTui(api: TuiApi, deps: { readonly store?: NudgeStateStore } = {}): () => void {
+export function registerNativeEditionNudgeTui(
+  api: TuiApi,
+  deps: { readonly store?: NudgeStateStore } = {},
+): () => void {
   const store = deps.store ?? createNudgeStateStore(nativeEditionStateDir())
 
   const open = (): void => {

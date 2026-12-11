@@ -1,0 +1,18 @@
+export type CiMode = {
+  readonly generatedReleasePush: boolean
+  readonly webOnly: boolean
+  readonly runHeavy: boolean
+  readonly fullMatrix: boolean
+  readonly runtimeTouching: boolean
+}
+
+export function isRuntimePath(path: string): boolean
+export function isPlatformSensitivePath(path: string): boolean
+export function classifyCiMode(input: {
+  readonly eventName: string
+  readonly headCommitMessage: string
+  readonly changedPaths: readonly string[]
+  readonly diffAvailable: boolean
+  readonly mergeParentCount: number
+  readonly readChangedFile?: (path: string) => string | undefined
+}): CiMode

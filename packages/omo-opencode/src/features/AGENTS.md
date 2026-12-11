@@ -4,7 +4,7 @@
 
 ## OVERVIEW
 
-Standalone feature modules wired into `plugin/` layer. Each is self-contained with own types, implementation, and co-located tests. Several directories now provide OpenCode adapter shims over extracted Core packages; keep those shim paths stable unless the plugin wiring is moved at the same time.
+Standalone feature modules wired into `plugin/` layer. Each is self-contained with own types, implementation, and co-located tests. Several directories now provide OpenCode adapter shims over extracted Core packages; keep the shim paths that production code imports stable unless the plugin wiring is moved at the same time. A shim whose only importers are tests is deleted, not kept alive by an identity test; tests import the Core package directly.
 
 ## MODULE MAP
 
@@ -58,7 +58,7 @@ Parallel multi-agent coordination, OFF by default. Harness-neutral domain primit
 - `team-layout-tmux/` — optional tmux pane visualization
 - `tools/` — 12 `team_*` tool implementations
 
-Eligible members: sisyphus, atlas, sisyphus-junior, hephaestus only. See `team-mode/AGENTS.md` (removed with the V1-line source in the opencode v2 port).
+Eligible members: sisyphus, atlas, sisyphus-junior, hephaestus only. See [`team-mode/AGENTS.md`](team-mode/AGENTS.md).
 
 ### opencode-skill-loader (~2.8k LOC)
 

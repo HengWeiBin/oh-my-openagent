@@ -4,8 +4,8 @@
 // next to the executable, mapped from the npm layout onto the flattened binary layout.
 
 import { createRequire } from "node:module"
-import { dirname, join, resolve } from "node:path"
-import { existsSync, realpathSync } from "node:fs"
+import { dirname, join, relative, resolve, sep } from "node:path"
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -52,6 +52,151 @@ export function resolvePackageDir(packageName: string): string | undefined {
   return packageJsonPath === undefined ? undefined : dirname(packageJsonPath)
 }
 
+interface PackageDependency {
+  readonly name: string
+  readonly optional: boolean
+}
+
+function readDependencyMap(manifest: object, field: string, manifestPath: string): readonly string[] {
+  const dependencies = Reflect.get(manifest, field)
+  if (dependencies === undefined || dependencies === null) return []
+  if (typeof dependencies !== "object" || Array.isArray(dependencies)) {
+    throw new Error(`package manifest ${field} are not an object: ${manifestPath}`)
+  }
+  return Object.keys(dependencies)
+}
+
+/** `dependencies` and `optionalDependencies`, as senpi's own codemode sidecar copier walks them. */
+function readPackageDependencies(packageDir: string): readonly PackageDependency[] {
+  const manifestPath = join(packageDir, "package.json")
+  const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"))
+  if (typeof manifest !== "object" || manifest === null) {
+    throw new Error(`package manifest is not an object: ${manifestPath}`)
+  }
+  const optional = new Set(readDependencyMap(manifest, "optionalDependencies", manifestPath))
+  const names = new Set([...readDependencyMap(manifest, "dependencies", manifestPath), ...optional])
+  return [...names].sort().map((name) => ({ name, optional: optional.has(name) }))
+}
+
+function dependencyManifestPath(packageDir: string, dependencyName: string): string {
+  const packageRequire = createRequire(join(realpathSync(packageDir), "package.json"))
+  return packageRequire.resolve(`${dependencyName}/package.json`)
+}
+
+const RUNTIME_MANIFEST_EXPORT = "./runtime-manifest.json"
+
+function exportTarget(packageJson: unknown): string | undefined {
+  const exportsMap: unknown =
+    typeof packageJson === "object" && packageJson !== null ? Reflect.get(packageJson, "exports") : undefined
+  const entry: unknown =
+    typeof exportsMap === "object" && exportsMap !== null ? Reflect.get(exportsMap, RUNTIME_MANIFEST_EXPORT) : undefined
+  const target: unknown = typeof entry === "object" && entry !== null ? Reflect.get(entry, "default") : entry
+  return typeof target === "string" ? target : undefined
+}
+
+/**
+ * The specifiers the installed engine's extension loader serves to extensions: `extensionModules` in the engine's
+ * public `./runtime-manifest.json` export, which senpi's bundle build writes from the loader's own table (senpi#7662).
+ * Senpi's per-file `dist/` tree is never read. Anything the manifest does not state exactly fails the build.
+ */
+export function engineServedSpecifiers(hostPackageDir = senpiPackageDir): ReadonlySet<string> {
+  const packageJsonPath = join(hostPackageDir, "package.json")
+  const target = exportTarget(JSON.parse(readFileSync(packageJsonPath, "utf8")))
+  if (target === undefined) {
+    throw new Error(
+      `cannot read the engine's extension module table: ${packageJsonPath} has no ${RUNTIME_MANIFEST_EXPORT} export`,
+    )
+  }
+  const manifestPath = join(hostPackageDir, target)
+  const fail = (reason: string): never => {
+    throw new Error(`cannot read the engine's extension module table from ${manifestPath}: ${reason}`)
+  }
+  if (!existsSync(manifestPath)) return fail("the runtime manifest does not exist")
+  const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"))
+  const modules: unknown =
+    typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "extensionModules") : undefined
+  if (!Array.isArray(modules)) return fail("it has no extensionModules list")
+  if (modules.length === 0) return fail("extensionModules is empty")
+  return new Set(
+    modules.map((specifier: unknown) =>
+      typeof specifier === "string" && specifier !== "" ? specifier : fail("extensionModules has a non-string entry"),
+    ),
+  )
+}
+
+function packageRoot(specifier: string): string {
+  return specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/")
+}
+
+/** The packages the engine serves whole: a served subpath alone (typebox/value) does not provide the package. */
+export function engineServedPackages(hostPackageDir = senpiPackageDir): ReadonlySet<string> {
+  return new Set(
+    [...engineServedSpecifiers(hostPackageDir)].filter((specifier) => packageRoot(specifier) === specifier),
+  )
+}
+
+function packageDependencySources(
+  packageDir: string,
+  targetRoot: string,
+  dependencies: readonly PackageDependency[],
+  served: ReadonlySet<string>,
+  ancestors: ReadonlySet<string>,
+): SidecarSource[] {
+  const sources: SidecarSource[] = []
+  for (const { name: dependencyName, optional } of dependencies) {
+    if (served.has(dependencyName)) continue
+    let dependencyManifest: string
+    try {
+      dependencyManifest = dependencyManifestPath(packageDir, dependencyName)
+    } catch (error) {
+      if (optional && isUnresolvable(error)) continue
+      throw error
+    }
+    const dependencyDir = dirname(dependencyManifest)
+    const realDependencyDir = realpathSync(dependencyDir)
+    if (ancestors.has(realDependencyDir)) continue
+    const dependencyTarget = `${targetRoot}/node_modules/${dependencyName}`
+    sources.push({ from: dependencyDir, to: dependencyTarget, required: true })
+    for (const entry of readdirSync(dependencyDir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".wasm")) continue
+      const from = join(entry.parentPath, entry.name)
+      const assetPath = relative(dependencyDir, from).split(sep).join("/")
+      sources.push({ from, to: `${dependencyTarget}/${assetPath}`, required: true })
+    }
+    sources.push(
+      ...packageDependencySources(
+        dependencyDir,
+        dependencyTarget,
+        readPackageDependencies(dependencyDir),
+        served,
+        new Set([...ancestors, realDependencyDir]),
+      ),
+    )
+  }
+  return sources
+}
+
+/**
+ * codemode's runtime dependency closure, staged beside it in the binary. A dependency is skipped only when the engine's
+ * extension loader serves it (engineServedPackages); an optional dependency that is not installed is skipped too.
+ */
+export function codemodeRuntimeDependencySources(
+  codemodeDir: string,
+  hostPackageDir = senpiPackageDir,
+): SidecarSource[] {
+  const targetRoot = "node_modules/@code-yeongyu/senpi-codemode"
+  return packageDependencySources(
+    codemodeDir,
+    targetRoot,
+    readPackageDependencies(codemodeDir),
+    engineServedPackages(hostPackageDir),
+    new Set([realpathSync(codemodeDir)]),
+  )
+}
+
 /**
  * The jsdom-era engine (senpi <= 2026.9.13) pulls css-tree in through jsdom; a
  * linkedom-era engine (senpi#1666) ships none of the trio. The sidecar set follows
@@ -91,6 +236,7 @@ export function engineSidecarSources(): SidecarSource[] {
     to: "node_modules/@code-yeongyu/senpi-codemode",
     required: true,
   })
+  sources.push(...codemodeRuntimeDependencySources(codemodeDir))
   const photonDir = resolvePackageDir("@silvia-odwyer/photon-node")
   if (photonDir === undefined) {
     throw new Error("@silvia-odwyer/photon-node is not installed under the senpi package")

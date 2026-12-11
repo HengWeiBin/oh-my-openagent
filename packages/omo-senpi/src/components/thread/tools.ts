@@ -1,212 +1,175 @@
-import type { AgentToolResult, ToolDefinition } from "@code-yeongyu/senpi"
+import { registeredThreadSchema } from "./contracts/aliases"
 import { type Static } from "typebox"
-import { assembleAddressBook, toThreadAddressEntries, type AddressBookHost, type DiskSession } from "./address-book"
-import { fuzzyMatch, resolveTarget, workspaceEntries, type ThreadAddressEntry } from "./addressing"
 import {
   parseThreadParams,
   threadToolParamSchemas,
   type ThreadCreateInput,
-  type ThreadHandoffInput,
-  type ThreadInterruptInput,
-  type ThreadListInput,
-  type ThreadReadInput,
-  type ThreadRenameInput,
   type ThreadSendInput,
-  type ThreadSetModelInput,
-  type ThreadSetReasoningInput,
   type ThreadToolName,
+  type ThreadToolAnswer,
   type ThreadToolResult,
 } from "./contracts"
-import { threadToolFailure, type ThreadErrorCode } from "./errors"
-import { createOrderedDeliveryMailbox, type MailboxTargetPort } from "./mailbox"
-import { THREAD_FAMILY_PROMPT_GUIDELINES, THREAD_TOOL_SEARCH_METADATA } from "./metadata"
-import { readTranscript, type ThreadTranscriptEntry } from "./reader"
+import { THREAD_FAMILY_PROMPT_GUIDELINES } from "./metadata"
+import { type DeliveryEnvelopeMarks } from "./sdk-send"
+import { accountDevices } from "./address/account"
+import { withThreadRenderers } from "./tools/render"
+import { CANCELLED_BEFORE_START } from "./control/receipts"
+import { registerExtensionTools, type ExtensionToolHost } from "./tools/extension-tools"
+import { originateSubsessionNotice, type SubsessionNoticeDeps } from "./subsession-notice"
+import { createMonitorTargetResolver, installMonitorTargetResolution } from "./tools/monitor-target"
+import { type ThreadToolSurfaceOptions } from "./tools/ports"
+import { metadata, output, type AnyTool } from "./tools/internals"
+import type { CallOptions, OmoFailure } from "../omo-sdk/contract"
+import { lazyThreadSession, sessionPermission } from "../omo-sdk/session-entry"
+import { threadToolFailureOf } from "../omo-sdk/root/thread-failures"
+import { omoDevices, omoHarnesses } from "./remote/lazy-ops"
 export type { ThreadTranscriptEntry } from "./reader"
-import { createReceiptStore, type ReceiptStore } from "./receipts"
 export type { ThreadHost, ThreadHostSession, ThreadToolSurfaceOptions } from "./tools/ports"
 export { UNKNOWN_CALLER } from "./tools/ports"
-import { UNKNOWN_CALLER, type ThreadHost, type ThreadHostSession, type ThreadHostView, type ThreadToolSurfaceOptions } from "./tools/ports"
-import {
-  addressBook,
-  degradedSummary,
-  failure,
-  hostView,
-  makeReceipts,
-  metadata,
-  output,
-  resolution,
-  resolveEntries,
-  routingId,
-  sessionPort,
-  transcriptRole,
-  summary,
-  targetSession,
-  type AnyTool,
-  type ToolOutput,
-} from "./tools/internals"
+export { RECEIPT_RECOVERY_MAX_KEYS } from "./control/receipts"
 
 export function createThreadTools(options: ThreadToolSurfaceOptions): readonly AnyTool[] {
-  const receipts = makeReceipts(options)
-  const mailbox = createOrderedDeliveryMailbox({
-    directory: `${options.stateDirectory}/mailbox`,
-    portFor: (target): MailboxTargetPort | undefined => ({
-      snapshot: async () => { const session = await findSession(target); const state = await sessionPort(options, session).getState(session.sessionId); return { active: state.isStreaming === true, ...(state.activeTurnId === undefined ? {} : { turn_id: state.activeTurnId }) } },
-      steer: async (message, expected) => { const session = await findSession(target); await sessionPort(options, session).prompt(session.sessionId, message, { streamingBehavior: "steer" }); void expected },
-      start: async (message) => { const session = await findSession(target); const result = await sessionPort(options, session).prompt(session.sessionId, message, { streamingBehavior: "followUp" }); return { turn_id: result.turnId ?? `turn-${Date.now()}` } },
-    }),
-  })
+  return buildThreadTools(options).tools
+}
+export type ThreadSendAs = (callerId: string, args: ThreadSendInput) => Promise<ThreadToolResult>
 
-  async function view(): Promise<ThreadHostView> { await options.ensureHost?.(); return hostView(options) }
-  async function findSession(id: string): Promise<ThreadHostSession> {
-    const found = targetSession(await view(), id)
-    if (found === undefined) throw new Error(`thread ${id} is not live`)
-    return found
-  }
-  async function execute<T extends ThreadToolName>(name: T, callId: string, args: unknown, ectx: unknown, sideEffect: (view: ThreadHostView, value: Static<(typeof threadToolParamSchemas)[T]>, operationId: string, callerId: string) => Promise<ThreadToolResult>): Promise<ToolOutput> {
-    const callerId = (ectx as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager?.getSessionId?.() ?? options.callerSessionId()
-    const parsed = parseThreadParams(threadToolParamSchemas[name], args)
-    if (parsed.kind === "error") return output(parsed as ThreadToolResult)
-    const value = parsed.value as Static<(typeof threadToolParamSchemas)[T]>
-    const admission = receipts.begin({ caller_session_id: callerId, tool: name, args: value, idempotency_key: "idempotency_key" in value ? (value as { idempotency_key?: string }).idempotency_key : undefined, tool_call_id: callId })
-    if (admission.kind === "replay") return output(admission.result as ThreadToolResult)
-    if (admission.kind === "conflict") return output(failure("idempotency_conflict", "The idempotency key was already used with different arguments.", "Retry with a new idempotency_key."))
-    if (admission.kind === "in_progress") return output(failure("idempotency_in_progress", "The same operation is already in progress.", "Wait for the earlier call to settle, then retry."))
-    if (admission.kind === "uncertain") return output(failure("idempotency_uncertain", "The earlier operation may have been delivered.", "Read the target transcript before deciding whether to retry."))
-    try {
-      const result = await sideEffect(await view(), value, admission.operation_id, callerId)
-      receipts.complete(admission, result)
-      return output(result)
-    } catch (error) {
-      receipts.abandon(admission, error instanceof Error ? error.message : String(error))
-      const message = error instanceof Error ? error.message : String(error)
-      if (message.startsWith("host_unavailable:")) {
-        return output(failure("host_unavailable", `The thread host is unavailable at ${message.slice("host_unavailable:".length)}.`, "Retry when the shared Senpi host is running."))
-      }
-      return output(failure("internal_error", `Thread operation failed: ${message}`, "Call thread_list and retry after checking the target."))
-    }
-  }
-
-  const create: AnyTool = { ...metadata("thread_create"), parameters: threadToolParamSchemas.thread_create, promptGuidelines: [THREAD_FAMILY_PROMPT_GUIDELINES], execute: (id: string, args: ThreadCreateInput, _signal, _onUpdate, ectx) => execute("thread_create", id, args, ectx, async (current, value) => {
-    const entries = resolveEntries(options, current)
-    if (value.name !== undefined) { const existing = entries.find((entry) => entry.name.toLowerCase() === value.name?.trim().toLowerCase()); if (existing !== undefined) return failure("name_conflict", `A thread named "${existing.name}" already exists.`, "Call thread_list and choose another name.") }
-    const session = await options.host.openSession({ cwd: value.cwd, forkFrom: value.fork_from, name: value.name })
-    return { kind: "ok", thread: summary(session), deduplicated: false }
-  }) }
-  const list: AnyTool = {
-    ...metadata("thread_list"),
-    parameters: threadToolParamSchemas.thread_list,
-    execute: (id: string, args: ThreadListInput, _signal, _onUpdate, ectx) => execute("thread_list", id, args, ectx, async (current, value) => {
-      // Default scope is the caller's workspace, the same test thread_send applies before it
-      // delivers; the address book itself spans every workspace the host knows.
-      const scoped = workspaceEntries(resolveEntries(options, current), options.callerWorkspaceRoot())
-      const inScope = (threadId: string) => value.all_scope === true || scoped.some((entry) => entry.thread_id === threadId)
-      const visible = current.sessions.filter((session) => inScope(session.durableSessionId ?? session.sessionId))
-      // A session whose endpoint stopped answering is still a thread: it is listed from its JSONL
-      // as resumable, with the endpoint's failure in error_note, instead of silently vanishing.
-      const degraded = addressBook(options, current).filter((entry) => entry.error_note !== undefined && entry.status !== "live" && inScope(entry.thread_id))
-      return { kind: "ok", threads: [...visible.map(summary), ...degraded.map(degradedSummary)], scope: value.all_scope === true ? "all" : "workspace" }
-    }),
-  }
-  const read: AnyTool = { ...metadata("thread_read"), parameters: threadToolParamSchemas.thread_read, execute: (id: string, args: ThreadReadInput, _signal, _onUpdate, ectx) => execute("thread_read", id, args, ectx, async (current, value, _operationId, callerId) => { const resolved = resolution(options, resolveEntries(options, current), value.thread, callerId, value.all_scope); if (resolved.kind === "error") return { kind: "error", error: resolved } as ThreadToolResult; const session = targetSession(current, resolved.entry.thread_id); if (session === undefined) return readDegraded(current, resolved.entry.thread_id, value); const messages = await sessionPort(options, session).getMessages(routingId(session)); const live = readTranscript({ kind: "live", entries: () => messages }, { mode: "tail", max_bytes: value.max_bytes, cursor: value.cursor }); if (live.kind === "error") return { kind: "error", error: live.error }; return { kind: "ok", thread_id: resolved.entry.thread_id, items: live.items.map((item, index) => ({ seq: index + 1, role: transcriptRole(item.role), content: JSON.stringify(item.content ?? item) })), truncated: live.truncated, ...(live.next_cursor === null ? {} : { next_cursor: live.next_cursor }), source: live.source } }) }
-  const send: AnyTool = { ...metadata("thread_send"), parameters: threadToolParamSchemas.thread_send, execute: (id: string, args: ThreadSendInput, _signal, _onUpdate, ectx) => execute("thread_send", id, args, ectx, async (current, value, operationId, callerId) => deliver(current, value.thread, value, operationId, callerId)) }
-  const interrupt: AnyTool = { ...metadata("thread_interrupt"), parameters: threadToolParamSchemas.thread_interrupt, execute: (id: string, args: ThreadInterruptInput, _signal, _onUpdate, ectx) => execute("thread_interrupt", id, args, ectx, async (current, value, _operationId, callerId) => { const resolved = resolution(options, resolveEntries(options, current), value.thread, callerId, value.all_scope); if (resolved.kind === "error") return { kind: "error", error: resolved } as ThreadToolResult; const session = targetSession(current, resolved.entry.thread_id); if (session === undefined) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live."); const result = await sessionPort(options, session).interrupt(session.sessionId, value.turn_id); return { kind: "ok", thread_id: resolved.entry.thread_id, ...(result.turnId === undefined ? {} : { turn_id: result.turnId }), interrupted: result.interrupted === true } }) }
-  const handoff: AnyTool = { ...metadata("thread_handoff"), parameters: threadToolParamSchemas.thread_handoff, execute: (id: string, args: ThreadHandoffInput, _signal, _onUpdate, ectx) => execute("thread_handoff", id, args, ectx, async (current, value, operationId, callerId) => { const entries = resolveEntries(options, current); const resolved = value.match === "fuzzy" ? fuzzyMatch(entries.filter((entry) => entry.thread_id !== callerId), value.thread) : resolution(options, entries, value.thread, callerId, value.all_scope); if (resolved.kind === "error") return { kind: "error", error: resolved } as ThreadToolResult; return deliver(current, resolved.entry.thread_id, value, operationId, callerId, value.match === "fuzzy" ? "fuzzy" : "exact_name") }) }
-  const rename: AnyTool = {
-    ...metadata("thread_rename"),
-    parameters: threadToolParamSchemas.thread_rename,
-    execute: (id: string, args: ThreadRenameInput, _signal, _onUpdate, ectx) => execute("thread_rename", id, args, ectx, async (current, value, _operationId, callerId) => {
-      const entries = resolveEntries(options, current)
-      const resolved = resolution(options, entries, value.thread, callerId, value.all_scope)
-      if (resolved.kind === "error") return { kind: "error", error: resolved }
-      const session = targetSession(current, resolved.entry.thread_id)
-      if (session === undefined) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live.")
-      const name = value.name.trim()
-      if (name.length === 0) return failure("invalid_arguments", "The new thread name is empty.", "Pass a non-empty name.")
-      const visible = value.all_scope === true ? entries : workspaceEntries(entries, options.callerWorkspaceRoot())
-      const existing = visible.find((entry) => entry.thread_id !== resolved.entry.thread_id && entry.name.trim().toLowerCase() === name.toLowerCase())
-      if (existing !== undefined) return failure("name_conflict", `A thread named "${existing.name}" already exists.`, "Call thread_list and choose another name.")
-      await sessionPort(options, session).setSessionName(routingId(session), name)
-      return { kind: "ok", thread_id: resolved.entry.thread_id, name }
-    }),
-  }
-  const setModel: AnyTool = {
-    ...metadata("thread_set_model"),
-    parameters: threadToolParamSchemas.thread_set_model,
-    execute: (id: string, args: ThreadSetModelInput, _signal, _onUpdate, ectx) => execute("thread_set_model", id, args, ectx, async (current, value, _operationId, callerId) => {
-      const resolved = resolution(options, resolveEntries(options, current), value.thread, callerId, value.all_scope)
-      if (resolved.kind === "error") return { kind: "error", error: resolved }
-      const session = targetSession(current, resolved.entry.thread_id)
-      if (session === undefined) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live.")
-      const pattern = value.model.trim().toLowerCase()
-      if (pattern.length === 0) return failure("invalid_arguments", "The model pattern is empty.", "Pass a model id or display-name fragment.")
-      const catalog = await sessionPort(options, session).getAvailableModels(routingId(session))
-      const available = value.provider === undefined ? catalog : catalog.filter((model) => model.provider.toLowerCase() === value.provider?.trim().toLowerCase())
-      let matches = available.filter((model) => `${model.provider}/${model.id}`.toLowerCase() === pattern)
-      if (matches.length === 0) matches = available.filter((model) => model.id.toLowerCase() === pattern)
-      if (matches.length === 0) matches = available.filter((model) => model.id.toLowerCase().includes(pattern) || model.name?.toLowerCase().includes(pattern))
-      if (matches.length === 0) return failure("model_not_found", `No available model matches "${value.model}".`, "Choose a provider/id from the available list and retry.", { available: catalog.slice(0, 20).map((model) => `${model.provider}/${model.id}`) })
-      if (matches.length > 1) return failure("model_ambiguous", `Several available models match "${value.model}".`, "Pass an exact provider/id or narrow the pattern with provider.", { candidates: matches.slice(0, 10).map((model) => `${model.provider}/${model.id}`) })
-      const selected = await sessionPort(options, session).setModel(routingId(session), matches[0].provider, matches[0].id)
-      return { kind: "ok", thread_id: resolved.entry.thread_id, model: { provider: selected.provider, id: selected.id } }
-    }),
-  }
-  const setReasoning: AnyTool = {
-    ...metadata("thread_set_reasoning"),
-    parameters: threadToolParamSchemas.thread_set_reasoning,
-    execute: (id: string, args: ThreadSetReasoningInput, _signal, _onUpdate, ectx) => execute("thread_set_reasoning", id, args, ectx, async (current, value, _operationId, callerId) => {
-      const resolved = resolution(options, resolveEntries(options, current), value.thread, callerId, value.all_scope)
-      if (resolved.kind === "error") return { kind: "error", error: resolved }
-      const session = targetSession(current, resolved.entry.thread_id)
-      if (session === undefined) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live.")
-      try {
-        await sessionPort(options, session).setThinkingLevel(routingId(session), value.level, value.scope === "turn" ? "turn" : undefined)
-      } catch (error) {
-        if (!(error instanceof Error) || !error.message.startsWith("thinking_level_unsupported:")) throw error
-        const supported = await sessionPort(options, session).getAvailableThinkingLevels(routingId(session))
-        return failure("thinking_level_unsupported", `Thinking level "${value.level}" is not supported by the active model.`, "Choose a level from the supported list and retry.", { supported })
-      }
-      return { kind: "ok", thread_id: resolved.entry.thread_id, level: value.level, scope: value.scope ?? "session" }
-    }),
-  }
-  return [create, list, read, send, interrupt, handoff, rename, setModel, setReasoning]
-
-  /**
-   * A thread with no live owner is read from its JSONL only when its ENDPOINT is dead: the address
-   * book then carries the durable path and the endpoint's failure. Any other non-live thread stays
-   * `not_resumable`, as before endpoints were enumerated.
-   */
-  function readDegraded(current: ThreadHostView, threadId: string, value: ThreadReadInput): ThreadToolResult {
-    const entry = addressBook(options, current).find((candidate) => candidate.thread_id === threadId)
-    if (entry === undefined || entry.error_note === undefined || entry.session_path === null) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live.")
-    const durable = readTranscript({ kind: "jsonl", path: entry.session_path, live_host_present: false }, { mode: "tail", max_bytes: value.max_bytes, cursor: value.cursor })
-    if (durable.kind === "error") return { kind: "error", error: durable.error }
-    // A session file interleaves messages with bookkeeping (the session header, model and thinking
-    // changes, names): only message entries are transcript, rendered with the live path's roles.
-    const messages = durable.items.flatMap((item) => {
-      const message = item.message
-      if (item.type !== "message" || typeof message !== "object" || message === null || Array.isArray(message)) return []
-      return message.role === "user" || message.role === "assistant" || message.role === "toolResult" ? [message] : []
+function buildThreadTools(options: ThreadToolSurfaceOptions) {
+  const session = lazyThreadSession(options)
+  const bind = async (id: string, callerId: string, envelope?: DeliveryEnvelopeMarks) =>
+    (await session.get()).forTool({ id, callerId, envelope })
+  const idOf = (ectx: unknown) =>
+    (ectx as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager?.getSessionId?.() ??
+    options.callerSessionId()
+  type SessionSdk = Awaited<ReturnType<typeof bind>>
+  function tool<N extends ThreadToolName>(
+    name: N,
+    call: (
+      sdk: SessionSdk,
+      value: Static<(typeof threadToolParamSchemas)[N]>,
+      opts: CallOptions,
+    ) => Promise<ThreadToolResult | OmoFailure>,
+  ): AnyTool {
+    return withThreadRenderers({
+      ...metadata(name),
+      parameters: registeredThreadSchema(name, threadToolParamSchemas[name]),
+      ...(name === "thread_create" ? { promptGuidelines: [THREAD_FAMILY_PROMPT_GUIDELINES] } : {}),
+      permissionParser: sessionPermission(name, options),
+      execute: async (id: string, args: unknown, signal, _update, ectx) => {
+        if (signal?.aborted) return output(CANCELLED_BEFORE_START)
+        const parsed = parseThreadParams(threadToolParamSchemas[name], args, { tool: name })
+        if (parsed.kind === "error") return output(parsed)
+        const answer = await call(
+          await bind(id, idOf(ectx)),
+          parsed.value as Static<(typeof threadToolParamSchemas)[N]>,
+          signal === undefined ? {} : { signal },
+        )
+        return output(projectThreadAnswer(answer))
+      },
     })
-    const items = messages.map((message, index) => ({ seq: index + 1, role: transcriptRole(message.role), content: JSON.stringify(message.content ?? message) }))
-    return { kind: "ok", thread_id: threadId, items, truncated: durable.truncated, ...(durable.next_cursor === null ? {} : { next_cursor: durable.next_cursor }), source: durable.source, source_incomplete: durable.source_incomplete, error_note: entry.error_note }
+  }
+  const tools = [
+    tool("thread_create", (sdk, v, o) =>
+      v.resume ? sdk.resume(v as ThreadCreateInput & { thread: string }, o) : sdk.create(v, o),
+    ),
+    tool("thread_list", (sdk, v, o) => sdk.list(v, o)),
+    tool("thread_read", (sdk, { delivery_id, ...input }, o) =>
+      sdk.read(
+        delivery_id === undefined
+          ? input
+          : { thread: input.thread, delivery_id, all_scope: input.all_scope, deadline_ms: input.deadline_ms },
+        o,
+      ),
+    ),
+    tool("thread_send", (sdk, v, o) => sdk.send(v, o)),
+    tool("thread_interrupt", (sdk, v, o) => sdk.interrupt(v, o)),
+    tool("thread_retract", (sdk, v, o) => sdk.retract(v, o)),
+    tool("thread_close", (sdk, v, o) => sdk.close(v, o)),
+    tool("thread_handoff", (sdk, v, o) => sdk.handoff(v, o)),
+    tool("thread_rename", (sdk, v, o) => sdk.rename(v, o)),
+    tool("thread_set_model", (sdk, v, o) => sdk.setModel(v, o)),
+    tool("thread_set_reasoning", (sdk, v, o) => sdk.setReasoning(v, o)),
+    tool("thread_archive", (sdk, v, o) => sdk.archive(v, o)),
+    harnessesTool(options),
+    devicesTool(options),
+  ]
+  const sendFrom = async (caller: string, args: ThreadSendInput, id: string, envelope?: DeliveryEnvelopeMarks) =>
+    projectThreadAnswer(await (await bind(id, caller, envelope)).send(args, {}))
+  const sendAs: ThreadSendAs = (caller, args) => sendFrom(caller, args, `send-as:${args.idempotency_key ?? caller}`)
+  const notices: SubsessionNoticeDeps = {
+    store: options.store,
+    thisDevice: async () =>
+      options.remote === undefined ? "" : ((await accountDevices(options.remote.client)).here ?? ""),
+    send: async (notice) => {
+      const args: ThreadSendInput = {
+        thread: notice.address,
+        message: notice.text,
+        delivery: "follow_up",
+        idempotency_key: notice.idempotency_key,
+      }
+      const result = await sendFrom(notice.from, args, `notice:${notice.idempotency_key}`, { notice: notice.notice })
+      if (result.kind === "error") throw new Error(`${result.error.code}: ${result.error.message}`)
+    },
   }
 
-  async function deliver(current: ThreadHostView, address: string, value: ThreadSendInput | ThreadHandoffInput, operationId: string, callerId: string, resolvedBy?: "exact_name" | "fuzzy"): Promise<ThreadToolResult> {
-    const resolved = resolution(options, resolveEntries(options, current), address, callerId, value.all_scope)
-    if (resolved.kind === "error") return { kind: "error", error: resolved } as ThreadToolResult
-    const session = targetSession(current, resolved.entry.thread_id)
-    if (session === undefined) return failure("not_resumable", "The thread has no live owner.", "Retry when the target is live.")
-    const result = await mailbox.accept(resolved.entry.thread_id, value.message, { delivery: value.delivery, expected_turn_id: value.expected_turn_id })
-    if (result.kind === "error") return { kind: "error", error: result.error }
-    const delivery = result.delivery === "queued"
-      ? { kind: "queued" as const, queue_position: result.queue_position }
-      : { kind: result.delivery, turn_id: result.turn_id }
-    const base = { kind: "ok" as const, thread_id: resolved.entry.thread_id, delivery, message_seq: result.message_seq, deduplicated: false }
-    return resolvedBy === undefined ? base : { kind: "ok", thread: summary(session), resolved_by: resolvedBy, delivery, message_seq: result.message_seq, deduplicated: false }
+  return { tools, sendAs, notices, dispose: session.dispose }
+}
+
+/**
+ * FAP `harnesses` (#15871): a read of this device's own host that changes nothing. It answers from the host directly, as
+ * the original tool did; the SDK root's `threads.harnesses` serves the same body to a person or a script.
+ */
+function harnessesTool(options: ThreadToolSurfaceOptions): AnyTool {
+  return withThreadRenderers({
+    ...metadata("harnesses"),
+    parameters: registeredThreadSchema("harnesses", threadToolParamSchemas.harnesses),
+    permissionParser: sessionPermission("harnesses", options),
+    execute: async (_id: string, args: unknown, signal) => {
+      if (signal?.aborted) return output(CANCELLED_BEFORE_START)
+      const parsed = parseThreadParams(threadToolParamSchemas.harnesses, args, { tool: "harnesses" })
+      if (parsed.kind === "error") return output(parsed)
+      return output(await omoHarnesses(options.host))
+    },
+  })
+}
+
+/**
+ * FAP `devices` (#15871): this device and the account's other devices by name, over the account relay; a read that
+ * changes nothing. Its body loads with the thread client sidecar (`remote/lazy-ops.ts`), as the original placed it.
+ */
+function devicesTool(options: ThreadToolSurfaceOptions): AnyTool {
+  return withThreadRenderers({
+    ...metadata("devices"),
+    parameters: registeredThreadSchema("devices", threadToolParamSchemas.devices),
+    permissionParser: sessionPermission("devices", options),
+    execute: async (_id: string, args: unknown, signal) => {
+      if (signal?.aborted) return output(CANCELLED_BEFORE_START)
+      const parsed = parseThreadParams(threadToolParamSchemas.devices, args, { tool: "devices" })
+      if (parsed.kind === "error") return output(parsed)
+      return output(await omoDevices(options.remote))
+    },
+  })
+}
+
+function projectThreadAnswer(answer: ThreadToolResult | OmoFailure): ThreadToolResult {
+  return answer.kind === "error" ? { kind: "error", error: threadToolFailureOf(answer as OmoFailure) } : answer
+}
+
+/**
+ * Registers the eleven tools, and with `pi.on` the store extensions' session tools at each `session_start`
+ * (`tools/extension-tools.ts`); `dispose` (shutdown) drops the receipt-recovery keys.
+ */
+export function registerThreadTools(
+  pi: ExtensionToolHost,
+  options: ThreadToolSurfaceOptions,
+  log: (line: string) => void = () => undefined,
+): { readonly sendAs: ThreadSendAs; readonly notices: SubsessionNoticeDeps; readonly dispose: () => void } {
+  const built = buildThreadTools(options)
+  // Thread tools run on the loop side of a split session (engine `ToolDefinition.runs`).
+  for (const tool of built.tools) pi.registerTool({ ...tool, runs: "brain" })
+  if (pi.on !== undefined) {
+    const host = pi as ExtensionToolHost & Required<Pick<ExtensionToolHost, "on">>
+    registerExtensionTools(host, options, log, (outside) => originateSubsessionNotice(built.notices, outside))
+    installMonitorTargetResolution(host, createMonitorTargetResolver(options), options.callerSessionId)
   }
+  return { sendAs: built.sendAs, notices: built.notices, dispose: built.dispose }
 }
-
-export function registerThreadTools(pi: { registerTool(tool: Record<string, unknown>): void }, options: ThreadToolSurfaceOptions): void {
-  for (const tool of createThreadTools(options)) pi.registerTool({ ...tool })
-}
-

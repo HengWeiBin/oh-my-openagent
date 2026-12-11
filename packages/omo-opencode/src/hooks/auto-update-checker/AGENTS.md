@@ -40,12 +40,11 @@ Registered in `create-session-hooks.ts` as `autoUpdateChecker`. Part of the Sess
 
 ## RELATED
 
-Three `zauc-mocks-*` directories in `src/hooks/` exist specifically to test this hook with mocked dependencies:
+Two `zauc-mocks-*` directories in `src/hooks/` exist specifically to test this hook with mocked dependencies (hook orchestration, including CLI run mode, is covered by `hook.test.ts` here):
 - `zauc-mocks-cache/` -- tests cache invalidation paths
-- `zauc-mocks-hook/` -- tests hook orchestration with mocked submodules
 - `zauc-mocks-bg/` -- tests background check scheduling
 
 ## CROSS-REFERENCES
 
-- Parent: `src/hooks/AGENTS.md` -- Session Tier hook list (removed with the V1-line source in the opencode v2 port)
+- Parent: [`src/hooks/AGENTS.md`](../AGENTS.md) -- Session Tier hook list
 - [`src/cli/AGENTS.md`](../../cli/AGENTS.md) -- CLI uses the same npm dist-tag helpers

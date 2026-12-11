@@ -33,7 +33,13 @@ function parkingHandle(taskId: string) {
     lastAssistantText: () => undefined,
     dispose: () => Promise.resolve(),
   }
-  return { handle, listeners, park: (reason: SuspensionReason) => { for (const listener of listeners) listener({ reason }) } }
+  return {
+    handle,
+    listeners,
+    park: (reason: SuspensionReason) => {
+      for (const listener of listeners) listener({ reason })
+    },
+  }
 }
 
 function trackerOver(store: ReturnType<typeof tempStore>, handle: ManagedChildHandle, forgotten: string[]) {
@@ -44,7 +50,7 @@ function trackerOver(store: ReturnType<typeof tempStore>, handle: ManagedChildHa
     tryLoad: (taskId) => store.load(taskId),
     runStatsSnapshot: () => undefined,
     releaseSlot: () => undefined,
-    forget: (taskId) => forgotten.push(taskId),
+    forget: (taskId, _options) => forgotten.push(taskId),
     settleWaiters: () => undefined,
     tryRuntimeFallback: () => Promise.resolve(false),
   })
@@ -54,10 +60,19 @@ describe("a daemon child whose session parks parks its record", () => {
   test("#given a running child whose recorded host refused the reattach #when it parks host_incompatible #then the record is rpc_detached with that reason and the run is released", () => {
     // given
     const store = tempStore()
-    const record = seedRecord(store, { ...hostSessionRecordInput("st_0e000001", hostSession("st_0e000001", { socket: SHARD })), status: "running", host_pid: 4_242 })
+    const record = seedRecord(store, {
+      ...hostSessionRecordInput("st_0e000001", hostSession("st_0e000001", { socket: SHARD })),
+      status: "running",
+      host_pid: 4_242,
+    })
     const { handle, park } = parkingHandle(record.task_id)
     const forgotten: string[] = []
-    trackerOver(store, handle, forgotten).trackOutcome(record.task_id, handle, record.model, record.notification.run_epoch)
+    trackerOver(store, handle, forgotten).trackOutcome(
+      record.task_id,
+      handle,
+      record.model,
+      record.notification.run_epoch,
+    )
 
     // when
     park("host_incompatible")
@@ -76,16 +91,29 @@ describe("a daemon child whose session parks parks its record", () => {
     test(`#given a session the HOST parked as ${cause} #when the park arrives #then the record is rpc_detached with that cause, still running, and the run is released`, () => {
       // given
       const store = tempStore()
-      const record = seedRecord(store, { ...hostSessionRecordInput("st_0e000002", hostSession("st_0e000002")), status: "running", host_pid: 4_242 })
+      const record = seedRecord(store, {
+        ...hostSessionRecordInput("st_0e000002", hostSession("st_0e000002")),
+        status: "running",
+        host_pid: 4_242,
+      })
       const { handle, park } = parkingHandle(record.task_id)
       const forgotten: string[] = []
-      trackerOver(store, handle, forgotten).trackOutcome(record.task_id, handle, record.model, record.notification.run_epoch)
+      trackerOver(store, handle, forgotten).trackOutcome(
+        record.task_id,
+        handle,
+        record.model,
+        record.notification.run_epoch,
+      )
 
       // when
       park(cause)
 
       // then
-      expect(store.load(record.task_id)).toMatchObject({ residency_state: "rpc_detached", suspension_reason: cause, status: "running" })
+      expect(store.load(record.task_id)).toMatchObject({
+        residency_state: "rpc_detached",
+        suspension_reason: cause,
+        status: "running",
+      })
       expect(forgotten).toEqual([record.task_id])
     })
   }
@@ -93,7 +121,11 @@ describe("a daemon child whose session parks parks its record", () => {
   test("#given a tracked child #when the manager releases it #then a later park touches neither the record nor the manager", () => {
     // given
     const store = tempStore()
-    const record = seedRecord(store, { ...hostSessionRecordInput("st_0e000004", hostSession("st_0e000004")), status: "running", host_pid: 4_242 })
+    const record = seedRecord(store, {
+      ...hostSessionRecordInput("st_0e000004", hostSession("st_0e000004")),
+      status: "running",
+      host_pid: 4_242,
+    })
     const { handle, listeners, park } = parkingHandle(record.task_id)
     const forgotten: string[] = []
     const tracker = trackerOver(store, handle, forgotten)
@@ -112,7 +144,11 @@ describe("a daemon child whose session parks parks its record", () => {
   test("#given a child tracked twice on one handle #when it parks #then the record is parked once", () => {
     // given
     const store = tempStore()
-    const record = seedRecord(store, { ...hostSessionRecordInput("st_0e000005", hostSession("st_0e000005")), status: "running", host_pid: 4_242 })
+    const record = seedRecord(store, {
+      ...hostSessionRecordInput("st_0e000005", hostSession("st_0e000005")),
+      status: "running",
+      host_pid: 4_242,
+    })
     const { handle, listeners, park } = parkingHandle(record.task_id)
     const forgotten: string[] = []
     const tracker = trackerOver(store, handle, forgotten)
@@ -142,7 +178,10 @@ describe("respawn opens a daemon child on its RECORDED socket", () => {
       record,
       sessionPath: record.host_session?.session_path,
       stateDir: store.stateDir,
-      runners: { "in-process": { start: () => Promise.reject(new Error("unused")) }, process: { start: () => Promise.reject(new Error("unused")) } },
+      runners: {
+        "in-process": { start: () => Promise.reject(new Error("unused")) },
+        process: { start: () => Promise.reject(new Error("unused")) },
+      },
       rpcRunner: {
         start: (spec) => {
           specs.push(spec)
@@ -174,4 +213,42 @@ describe("respawn opens a daemon child on its RECORDED socket", () => {
       expect(await result).toMatchObject({ ok: false, disposition: "retryable", code: reason })
     })
   }
+})
+
+describe("respawn hands a daemon child its remaining fallback chain (#9512)", () => {
+  test("#given a recorded child with fallback models #when it is respawned #then the runner spec carries them as selectors", async () => {
+    // given
+    const store = tempStore()
+    const record = seedRecord(store, {
+      ...hostSessionRecordInput("st_0e000009", hostSession("st_0e000009", { socket: SHARD })),
+      spawn_spec: { cwd: "/tmp" },
+      status: "running",
+      fallback_models: [
+        { source: "category", provider: "openai", model_id: "gpt-5.6-sol", display: "GPT", reasoning: "high" },
+        { source: "category", provider: "zai", model_id: "glm-5.3", display: "GLM" },
+      ],
+    })
+    const specs: RpcRunnerSpec[] = []
+
+    // when
+    await respawnManagedTask({
+      beforeLaunch: () => undefined,
+      record,
+      sessionPath: record.host_session?.session_path,
+      stateDir: store.stateDir,
+      runners: {
+        "in-process": { start: () => Promise.reject(new Error("unused")) },
+        process: { start: () => Promise.reject(new Error("unused")) },
+      },
+      rpcRunner: {
+        start: (spec) => {
+          specs.push(spec)
+          return Promise.reject(new Error("stop after the spec is seen"))
+        },
+      },
+    })
+
+    // then
+    expect(specs.map((spec) => spec.fallbackModels)).toEqual([["openai/gpt-5.6-sol:high", "zai/glm-5.3"]])
+  })
 })

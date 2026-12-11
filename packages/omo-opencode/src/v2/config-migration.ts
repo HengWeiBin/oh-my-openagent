@@ -245,7 +245,7 @@ export async function registerConfigMigrationDryRun(
       ` (present=${result.tuiRename.present})`,
   )
   for (const change of result.changes) {
-    // eslint-disable-next-line no-console
+    // eslint-disable-next-line no-console -- server context has no log domain
     console.log(
       `[omo.config]   ${change.field} → ${change.to ?? "(semantic)"} [${change.kind}] ${change.note}`,
     )
