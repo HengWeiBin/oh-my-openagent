@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 
@@ -172,9 +173,10 @@ export function scanSkillDirectory(dir: string): { readonly infos: SkillInfo[]; 
 
 export type RegisterSkillsOptions = {
   /**
-   * Directories to scan for skills. Defaults to the OCS production location
-   * `~/.config/opencode/skills` (the V2 fallback target — V2 itself does not
-   * scan this path).
+   * Directories to scan for skills. Defaults to the built-in omo skills
+   * shipped next to the plugin bundle (`dist/skills`) plus the OCS
+   * production location `~/.config/opencode/skills` (the V2 fallback target
+   * — V2 itself does not scan this path).
    */
   readonly skillDirs?: readonly string[]
   readonly homeDir?: string
@@ -206,7 +208,13 @@ export async function registerSkills(
 ): Promise<() => Promise<void>> {
   const home = options.homeDir ?? homedir()
   const fallbackDir = join(home, ".config", "opencode", "skills")
-  const dirs = options.skillDirs ?? [fallbackDir]
+  // Built-in omo skills live in `dist/skills`, next to the bundled
+  // `dist/index.js` / `dist/tui-entry.js`. Resolving relative to this module
+  // (which becomes the bundle itself after `bun build`) points at that
+  // directory; when running from source the directory is absent and
+  // `scanSkillDirectory` skips it gracefully.
+  const builtinDir = join(dirname(fileURLToPath(import.meta.url)), "skills")
+  const dirs = options.skillDirs ?? [builtinDir, fallbackDir]
 
   const scanned: ScannedSkill[] = []
 
