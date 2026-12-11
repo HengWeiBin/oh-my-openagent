@@ -1,5 +1,7 @@
 # oh-my-opencode — OpenCode Plugin
 
+> **V2 PORT NOTE (2026-10-01, fork `fazulfi/omo-v2`):** This fork is a **V2-only port** of the OMC plugin to `@opencode/plugin@2.0.20` + `@opencode/client@2.0.20`. The port surface lives in `packages/omo-opencode/src/v2/` (see `README.md` and `docs/v2-api-mapping.md`). The V1-line source described throughout the rest of this document was **removed** (2,493 files, task 18); paths such as `src/testing/create-plugin-module.ts`, `src/features/*`, `src/hooks/*`, `src/tools/*`, and `src/plugin/*` **no longer exist** in this fork — they refer to the pre-port architecture preserved in git history. For current structure, entry points, and verification, read `README.md` first.
+
 > **HOLD THE FUCK UP. THIS ENTIRE GODDAMN CODEBASE IS BEING RIPPED APART AND REBUILT RIGHT NOW. A MASSIVE MULTI-HARNESS AGENT OS REFACTOR IS IN PROGRESS — WE ARE RESTRUCTURING EVERYTHING TO SUPPORT MULTIPLE AGENT HARNESSES (OPENCODE, CODEX, PI, AND OTHERS). DO NOT TRUST THE STRUCTURE BELOW AS STABLE. READ THE [ROADMAP](./ROADMAP.md) BEFORE YOU TOUCH ANYTHING OR SO HELP ME GOD.**
 
 **Generated:** 2026-08-24 | **Source snapshot:** f3642fcda | **Branch:** initdeep-refresh-20260824 | **Release:** v5.0.0-beta.18
@@ -144,7 +146,8 @@ pluginModule.server(input, options)   # serverPlugin() in packages/omo-opencode/
 
 ## 14 OPENCODE HOOK HANDLERS
 
-12 wired in [`packages/omo-opencode/src/plugin-interface.ts`](packages/omo-opencode/src/plugin-interface.ts) + 2 wired directly in [`packages/omo-opencode/src/testing/create-plugin-module.ts`](packages/omo-opencode/src/testing/create-plugin-module.ts) (`experimental.session.compacting` + `experimental.compaction.autocontinue`).
+<!-- V1 hook handler wiring (plugin-interface.ts, testing/create-plugin-module.ts) was removed with the V1-line source in the opencode v2 port; see packages/omo-opencode/src/v2/. -->
+12 wired in the V1 plugin interface + 2 wired directly in the V1 plugin module (`experimental.session.compacting` + `experimental.compaction.autocontinue`).
 
 | Handler | OpenCode Hook | Purpose |
 |---------|---------------|---------|
@@ -197,14 +200,14 @@ Full schema in [`packages/omo-opencode/src/config/schema/team-mode.ts`](packages
 
 Teams live as directories under `~/.omo/teams/{name}/config.json` (user) or `<project>/.omo/teams/{name}/config.json` (project; project beats user on collisions). Members declared as `kind: "subagent_type"` (direct agent) or `kind: "category"` (routed through `sisyphus-junior`).
 
-**Member eligibility** (from [`AGENT_ELIGIBILITY_REGISTRY`](packages/omo-opencode/src/features/team-mode/types.ts)):
+**Member eligibility** (V1 `AGENT_ELIGIBILITY_REGISTRY`, removed with the V1-line source in the opencode v2 port):
 - `eligible`: sisyphus, atlas, sisyphus-junior
 - `conditional`: hephaestus (lacks `teammate: "allow"` permission by default — apply D-36 in `tool-config-handler.ts` or use `subagent_type: "sisyphus"` instead)
 - `hard-reject`: oracle, librarian, explore, multimodal-looker, metis, momus, prometheus (rejected at parse — use `task`/delegate-task)
 
 **Storage layout** (`~/.omo/teams/{name}/`): `config.json` (spec), `state.json` (runtime), `mailbox/` (messages), `tasklist.jsonl` (tasks), `worktrees/` (per-member git worktrees).
 
-**Implementation:** [`packages/omo-opencode/src/features/team-mode/`](packages/omo-opencode/src/features/team-mode/AGENTS.md). User docs: [`docs/guide/team-mode.md`](docs/guide/team-mode.md).
+**Implementation:** [`packages/omo-opencode/src/features/team-mode/`](packages/omo-opencode/src/features/team-mode/). User docs: [`docs/guide/team-mode.md`](docs/guide/team-mode.md).
 
 ## CODEX LIGHT EDITION (omo-codex / lazycodex)
 
