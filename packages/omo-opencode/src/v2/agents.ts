@@ -1,5 +1,6 @@
 import { Agent, Plugin } from "@opencode/plugin"
 import { z } from "zod"
+import { loadOmoAgentModels } from "./omo-config"
 
 /**
  * [OMC] v2 agents port (task 12).
@@ -1279,6 +1280,8 @@ const OMC_AGENTS: readonly AgentDefinition[] = [
  * Returns a cleanup function that disposes the RPC registration.
  */
 export async function registerAgents(ctx: PluginContext): Promise<() => Promise<void>> {
+  const agentModels = loadOmoAgentModels({ directory: ctx.location?.directory })
+
   await ctx.agent.transform((editor) => {
     for (const def of OMC_AGENTS) {
       editor.update(def.id, (agent) => {
@@ -1305,6 +1308,15 @@ export async function registerAgents(ctx: PluginContext): Promise<() => Promise<
         })
       }
     }
+
+    for (const [agentId, modelRef] of Object.entries(agentModels)) {
+      if (editor.get(agentId) !== undefined) {
+        editor.update(agentId, (agent) => {
+          agent.model = modelRef
+        })
+      }
+    }
+
     editor.default("sisyphus")
   })
 
